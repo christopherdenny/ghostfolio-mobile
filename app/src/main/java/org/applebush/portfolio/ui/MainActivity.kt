@@ -7,7 +7,11 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -127,6 +131,12 @@ private fun Home(store: Store, onSettings: () -> Unit) {
     var snap by remember { mutableStateOf(store.snapshot()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    // Drill-down: an account's holdings, then one holding. Back pops one level at a time.
+    var openAccount by remember { mutableStateOf<Account?>(null) }
+    var openHolding by remember { mutableStateOf<Holding?>(null) }
+    BackHandler(enabled = openHolding != null || openAccount != null) {
+        if (openHolding != null) openHolding = null else openAccount = null
+    }
 
     suspend fun load() {
         val repo = Repository.get(ctx) ?: return
@@ -157,7 +167,19 @@ private fun Home(store: Store, onSettings: () -> Unit) {
         topBar = {
             Column {
                 TopAppBar(
-                    title = { Text(tab.label) },
+                    title = {
+                        Text(
+                            openHolding?.symbol ?: openAccount?.name ?: tab.label,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
+                        if (openHolding != null || openAccount != null) {
+                            IconButton(onClick = {
+                                if (openHolding != null) openHolding = null else openAccount = null
+                            }) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back") }
+                        }
+                    },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg),
                     actions = {
                         TextButton(onClick = { ctx.startActivity(Intent(ctx, DisplayActivity::class.java)) }) {
@@ -180,7 +202,7 @@ private fun Home(store: Store, onSettings: () -> Unit) {
                 Tab.entries.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t,
-                        onClick = { tab = t },
+                        onClick = { tab = t; openHolding = null; openAccount = null },
                         icon = { Icon(t.icon, contentDescription = t.label) },
                         label = { Text(t.label, fontSize = 11.sp) },
                     )
@@ -190,11 +212,17 @@ private fun Home(store: Store, onSettings: () -> Unit) {
         containerColor = Bg,
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            when (tab) {
-                Tab.TODAY -> TodayTab(snap, error)
-                Tab.PERFORMANCE -> PerformanceTab()
-                Tab.HOLDINGS -> HoldingsTab(snap)
-                Tab.ACCOUNTS -> AccountsTab()
+            val h = openHolding
+            val a = openAccount
+            when {
+                h != null -> HoldingDetail(h, inAccount = a?.name)
+                a != null -> AccountHoldings(a, onOpen = { openHolding = it })
+                else -> when (tab) {
+                    Tab.TODAY -> TodayTab(snap, error, onOpen = { openHolding = it })
+                    Tab.PERFORMANCE -> PerformanceTab()
+                    Tab.HOLDINGS -> HoldingsTab(snap, onOpen = { openHolding = it })
+                    Tab.ACCOUNTS -> AccountsTab(onOpen = { openAccount = it })
+                }
             }
         }
     }
@@ -203,7 +231,7 @@ private fun Home(store: Store, onSettings: () -> Unit) {
 // ---------------------------------------------------------------- Today
 
 @Composable
-private fun TodayTab(snap: Snapshot?, error: String?) {
+private fun TodayTab(snap: Snapshot?, error: String?, onOpen: (Holding) -> Unit) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (error != null) item { ErrorCard(error) }
         if (snap == null) {
@@ -229,7 +257,7 @@ private fun TodayTab(snap: Snapshot?, error: String?) {
         item { SectionTitle("Top movers today") }
         val movers = snap.movers
         if (movers.isEmpty()) item { Text("No moves yet today", color = Muted) }
-        items(movers) { m -> MoverRow(m) }
+        items(movers) { m -> MoverRow(m, onClick = { onOpen(m) }) }
         if (snap.flat > 0) {
             item {
                 Text(
@@ -243,9 +271,9 @@ private fun TodayTab(snap: Snapshot?, error: String?) {
 }
 
 @Composable
-private fun MoverRow(m: Holding) {
+private fun MoverRow(m: Holding, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().background(CardBg, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -313,7 +341,7 @@ private fun PerformanceTab() {
 // ---------------------------------------------------------------- Holdings
 
 @Composable
-private fun HoldingsTab(snap: Snapshot?) {
+private fun HoldingsTab(snap: Snapshot?, onOpen: (Holding) -> Unit) {
     var byToday by rememberSaveable { mutableStateOf(false) }
     if (snap == null) {
         Text("Loading…", color = Muted, modifier = Modifier.padding(16.dp))
@@ -330,7 +358,7 @@ private fun HoldingsTab(snap: Snapshot?) {
         }
         items(list) { h ->
             Row(
-                Modifier.fillMaxWidth().background(CardBg, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg).clickable { onOpen(h) }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -357,7 +385,7 @@ private fun HoldingsTab(snap: Snapshot?) {
 // ---------------------------------------------------------------- Accounts
 
 @Composable
-private fun AccountsTab() {
+private fun AccountsTab(onOpen: (Account) -> Unit) {
     val ctx = LocalContext.current
     var accounts by remember { mutableStateOf<List<Account>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -379,7 +407,8 @@ private fun AccountsTab() {
         val total = list.sumOf { it.value }.takeIf { it > 0 } ?: 1.0
         items(list) { a ->
             Row(
-                Modifier.fillMaxWidth().background(CardBg, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg)
+                    .clickable(enabled = a.id != null) { onOpen(a) }.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {

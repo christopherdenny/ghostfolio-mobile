@@ -16,8 +16,27 @@ data class Holding(
     val dayUsd: Double? = null,
     val dayPct: Double? = null,       // already in percent (1.2 = 1.2%)
     val assetSubClass: String? = null,
+    // Detail fields (added in 0.2.0; defaults keep older cached snapshots readable)
+    val dataSource: String? = null,
+    val quantity: Double? = null,
+    val marketPrice: Double? = null,
+    val investment: Double? = null,     // cost basis of the current position
+    val dividend: Double? = null,
+    val assetClass: String? = null,
+    val sector: String? = null,
+    val currency: String? = null,
 ) {
     val isFund: Boolean get() = assetSubClass.equals("MUTUALFUND", ignoreCase = true)
+    val isDiversified: Boolean get() =
+        assetSubClass.equals("ETF", ignoreCase = true) || isFund
+    /** Unrealized gain = market value - cost basis (excludes dividends and fees). */
+    val unrealized: Double? get() = investment?.takeIf { it > 0 }?.let { value - it }
+    val unrealizedPct: Double? get() = investment?.takeIf { it > 0 }?.let { (value - it) / it * 100 }
+    val avgCost: Double? get() {
+        val q = quantity ?: return null
+        val i = investment ?: return null
+        return if (q > 0) i / q else null
+    }
     val moved: Boolean get() = dayUsd != null && kotlin.math.abs(dayUsd) >= 0.5
 }
 
@@ -44,7 +63,14 @@ data class RangePerformance(
     val currentValue: Double?,
 )
 
-data class Account(val name: String, val platform: String?, val value: Double)
+data class Account(val id: String?, val name: String, val platform: String?, val value: Double)
+
+/** Extra detail for one holding from its own endpoint. Every field is optional: best effort. */
+data class HoldingExtra(
+    val prices: List<ChartPoint> = emptyList(),
+    val firstBuyDate: String? = null,
+    val activityCount: Int? = null,
+)
 
 /** Ghostfolio's DateRange values, in display order. */
 enum class Range(val api: String, val label: String) {
@@ -72,6 +98,15 @@ internal fun JsonObject.str(key: String): String? {
     for (v in values) {
         if (v is JsonObject) v[key].text()?.let { return it }
     }
+    return null
+}
+
+/** First sector name, from the holding itself or its nested asset profile. */
+internal fun JsonObject.firstSector(): String? {
+    fun JsonElement?.sectorName(): String? =
+        ((this as? JsonArray)?.firstOrNull() as? JsonObject)?.str("name")
+    this["sectors"].sectorName()?.let { return it }
+    for (v in values) if (v is JsonObject) v["sectors"].sectorName()?.let { return it }
     return null
 }
 
