@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext is permitted at the platform level because Ghostfolio is plain HTTP on the LAN
+  (http://192.168.5.51:3333) and over Tailscale (WireGuard already encrypts that hop).
+  The app itself refuses http:// to anything that is not a private IP literal
+  (10/8, 172.16/12, 192.168/16, 100.64/10, 127/8) or a *.ts.net name: see GhostfolioClient.isPrivateHost.
+  Every public hostname must be https://.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

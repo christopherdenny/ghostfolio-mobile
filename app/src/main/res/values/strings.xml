@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Portfolio</string>
+    <string name="widget_description">Total value, today\'s change and top movers from Ghostfolio</string>
+</resources>
