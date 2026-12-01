@@ -139,7 +139,8 @@ private fun DisplayScreen(onLongPress: () -> Unit, setDim: (Boolean) -> Unit) {
             .pointerInput(Unit) { detectTapGestures(onLongPress = { onLongPress() }) }
             .padding(20.dp),
     ) {
-        val landscape = maxWidth > maxHeight
+        val screenH = maxHeight   // captured here: maxHeight is not visible inside Row/Column scopes
+        val landscape = maxWidth > screenH
         val short = if (landscape) maxHeight else maxWidth
         val big = (short.value * 0.15f).coerceIn(28f, 96f).sp
         val mid = (short.value * 0.055f).coerceIn(14f, 34f).sp
@@ -193,13 +194,13 @@ private fun DisplayScreen(onLongPress: () -> Unit, setDim: (Boolean) -> Unit) {
                     footer()
                 }
                 Spacer(Modifier.width(20.dp))
-                Movers(s, Modifier.weight(1f).fillMaxHeight(), maxHeight, rowH, row)
+                Movers(s, Modifier.weight(1f).fillMaxHeight(), screenH, rowH, row)
             }
         } else {
             Column(Modifier.fillMaxSize()) {
                 header()
                 Spacer(Modifier.height(16.dp))
-                Movers(s, Modifier.weight(1f).fillMaxWidth(), maxHeight * 0.62f, rowH, row)
+                Movers(s, Modifier.weight(1f).fillMaxWidth(), screenH * 0.62f, rowH, row)
                 Spacer(Modifier.height(12.dp))
                 footer()
             }
