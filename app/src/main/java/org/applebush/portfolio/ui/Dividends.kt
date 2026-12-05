@@ -154,7 +154,8 @@ fun DividendsTab(snap: Snapshot?, refreshTick: Int, onOpen: (Holding) -> Unit) {
         if (payments == null) {
             item {
                 Text(
-                    "This Ghostfolio didn't return its activity list, so the per-holding breakdown isn't available.",
+                    "The per-holding breakdown and payment list need Ghostfolio's activity list, which couldn't be read." +
+                        (d.paymentsError?.let { "\n\n$it" } ?: ""),
                     color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp),
                 )
             }

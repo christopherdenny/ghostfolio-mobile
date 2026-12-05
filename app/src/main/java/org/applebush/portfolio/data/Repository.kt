@@ -114,7 +114,7 @@ class Repository(private val client: GhostfolioClient) {
         val group = if (range.byYear) "year" else "month"
         val main = async { dividendBuckets(group, range.api) }
         val last12 = if (range == DivRange.Y1) null else async { runCatching { dividendBuckets("month", "1y") }.getOrNull() }
-        val acts = async { runCatching { dividendPayments(range) }.getOrNull() }
+        val acts = async { runCatching { dividendPayments(range) } }
 
         val raw = main.await()
         val buckets = fillBuckets(raw, range)
@@ -124,7 +124,8 @@ class Repository(private val client: GhostfolioClient) {
             total = raw.sumOf { it.value },
             buckets = buckets,
             trailing12 = trailing,
-            payments = acts.await(),
+            payments = acts.await().getOrNull(),
+            paymentsError = acts.await().exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName },
         )
     }
 
@@ -137,14 +138,38 @@ class Repository(private val client: GhostfolioClient) {
         }.sortedBy { it.epochDay }
     }
 
-    /** DIVIDEND activities in the range, newest first. The date filter is repeated here in case the server ignores range. */
+    /**
+     * DIVIDEND activities in the range, newest first. Ghostfolio has moved the activity list between
+     * versions, so this tries /api/v1/order, then /api/v1/activities, then /api/v1/export (the documented
+     * export, which has every activity but no account names inline). Each is tried with range first.
+     * The date filter is repeated here in case the server ignores range.
+     */
     private suspend fun dividendPayments(range: DivRange): List<DividendPayment> {
-        // Older Ghostfolio versions don't take range on this endpoint; then fetch everything and filter below.
-        val root = runCatching { client.get("/api/v1/order?range=${range.api}") }
-            .getOrElse { client.get("/api/v1/order") }
-        val list = (root as? JsonObject)?.get("activities") ?: root
+        val tries = listOf(
+            "/api/v1/order?range=${range.api}", "/api/v1/order",
+            "/api/v1/activities?range=${range.api}", "/api/v1/activities",
+            "/api/v1/export",
+        )
+        var root: JsonObject? = null
+        var firstError: Exception? = null
+        for (path in tries) {
+            try {
+                val r = client.get(path) as? JsonObject ?: continue
+                if (r["activities"] != null) { root = r; break }
+            } catch (e: Exception) {
+                if (firstError == null) firstError = e
+            }
+        }
+        if (root == null) {
+            throw GhostfolioException("Activity list unavailable: " + (firstError?.message ?: "no endpoint returned activities"))
+        }
+        // The export lists accounts separately; activities there carry only accountId.
+        val accountNames = root["accounts"].items().mapNotNull { acc ->
+            val id = acc.str("id") ?: return@mapNotNull null
+            id to (acc.str("name") ?: return@mapNotNull null)
+        }.toMap()
         val from = rangeStart(range)
-        return list.items().mapNotNull { a ->
+        return root["activities"].items().mapNotNull { a ->
             if (!a.str("type").equals("DIVIDEND", ignoreCase = true)) return@mapNotNull null
             val day = parseDay(a.str("date")) ?: return@mapNotNull null
             if (from != null && day < from) return@mapNotNull null
@@ -162,7 +187,7 @@ class Repository(private val client: GhostfolioClient) {
                 symbol = profile?.str("symbol") ?: a.str("symbol") ?: "?",
                 name = profile?.str("name"),
                 dataSource = profile?.str("dataSource") ?: a.str("dataSource"),
-                account = (a["account"] as? JsonObject)?.str("name"),
+                account = (a["account"] as? JsonObject)?.str("name") ?: a.str("accountId")?.let { accountNames[it] },
                 amount = amount,
             )
         }.sortedByDescending { it.epochDay }

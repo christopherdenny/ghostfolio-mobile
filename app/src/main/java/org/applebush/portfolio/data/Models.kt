@@ -106,6 +106,8 @@ data class DividendSummary(
     val trailing12: Double?,
     /** Individual payments, newest first. Null when this Ghostfolio's activity list couldn't be read. */
     val payments: List<DividendPayment>?,
+    /** Why [payments] is null, shown on the tab so a failure can be diagnosed. */
+    val paymentsError: String? = null,
 ) {
     val bySource: List<DividendSource> get() = payments.orEmpty()
         .groupBy { it.symbol }
