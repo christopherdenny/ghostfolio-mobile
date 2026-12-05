@@ -120,6 +120,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     TODAY("Today", Icons.Filled.Home),
     PERFORMANCE("Performance", Icons.Filled.DateRange),
     HOLDINGS("Holdings", Icons.Filled.List),
+    DIVIDENDS("Dividends", DividendIcon),
     ACCOUNTS("Accounts", Icons.Filled.AccountBox),
 }
 
@@ -131,6 +132,7 @@ private fun Home(store: Store, onSettings: () -> Unit) {
     var snap by remember { mutableStateOf(store.snapshot()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var refreshTick by remember { mutableStateOf(0) }   // bumped by ↻ so tabs with their own data reload
     // Drill-down: an account's holdings, then one holding. Back pops one level at a time.
     var openAccount by remember { mutableStateOf<Account?>(null) }
     var openHolding by remember { mutableStateOf<Holding?>(null) }
@@ -185,7 +187,7 @@ private fun Home(store: Store, onSettings: () -> Unit) {
                         TextButton(onClick = { ctx.startActivity(Intent(ctx, DisplayActivity::class.java)) }) {
                             Text("Display")
                         }
-                        IconButton(onClick = { scope.launch { load() } }) {
+                        IconButton(onClick = { refreshTick++; scope.launch { load() } }) {
                             Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                         }
                         IconButton(onClick = onSettings) {
@@ -204,7 +206,7 @@ private fun Home(store: Store, onSettings: () -> Unit) {
                         selected = tab == t,
                         onClick = { tab = t; openHolding = null; openAccount = null },
                         icon = { Icon(t.icon, contentDescription = t.label) },
-                        label = { Text(t.label, fontSize = 11.sp) },
+                        label = { Text(t.label, fontSize = 10.sp, maxLines = 1) },
                     )
                 }
             }
@@ -221,6 +223,7 @@ private fun Home(store: Store, onSettings: () -> Unit) {
                     Tab.TODAY -> TodayTab(snap, error, onOpen = { openHolding = it })
                     Tab.PERFORMANCE -> PerformanceTab()
                     Tab.HOLDINGS -> HoldingsTab(snap, onOpen = { openHolding = it })
+                    Tab.DIVIDENDS -> DividendsTab(snap, refreshTick, onOpen = { openHolding = it })
                     Tab.ACCOUNTS -> AccountsTab(onOpen = { openAccount = it })
                 }
             }

@@ -72,6 +72,49 @@ data class HoldingExtra(
     val activityCount: Int? = null,
 )
 
+/** Ranges offered on the Dividends tab. Short ranges are shown by month, long ones by year. */
+enum class DivRange(val api: String, val label: String, val byYear: Boolean) {
+    YTD("ytd", "YTD", false), Y1("1y", "12 mo", false), Y5("5y", "5Y", true), MAX("max", "All", true),
+}
+
+/** One DIVIDEND activity from Ghostfolio's activity list. Amount is in the base currency. */
+data class DividendPayment(
+    val epochDay: Long,
+    val symbol: String,
+    val name: String?,
+    val dataSource: String?,
+    val account: String?,
+    val amount: Double,
+)
+
+/** Dividends received from one holding over the selected range. */
+data class DividendSource(
+    val symbol: String,
+    val name: String?,
+    val total: Double,
+    val payments: Int,
+    val lastEpochDay: Long,
+)
+
+data class DividendSummary(
+    val range: DivRange,
+    /** Total for the range, from Ghostfolio's dividend report (the same numbers as its web Dividends chart). */
+    val total: Double,
+    /** One bar per month (YTD, 12 mo) or per year (5Y, All), oldest first. epochDay = first day of the bucket. */
+    val buckets: List<ChartPoint>,
+    /** Dividends over the last 12 months. The basis for the run-rate and yield. */
+    val trailing12: Double?,
+    /** Individual payments, newest first. Null when this Ghostfolio's activity list couldn't be read. */
+    val payments: List<DividendPayment>?,
+) {
+    val bySource: List<DividendSource> get() = payments.orEmpty()
+        .groupBy { it.symbol }
+        .map { (sym, ps) ->
+            DividendSource(sym, ps.firstNotNullOfOrNull { it.name }, ps.sumOf { it.amount }, ps.size, ps.maxOf { it.epochDay })
+        }
+        .sortedByDescending { it.total }
+}
+
 /** Ghostfolio's DateRange values, in display order. */
 enum class Range(val api: String, val label: String) {
     D1("1d", "1D"), WTD("wtd", "WTD"), MTD("mtd", "MTD"), YTD("ytd", "YTD"),

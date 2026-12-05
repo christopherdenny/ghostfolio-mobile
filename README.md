@@ -6,6 +6,7 @@ Shows the portfolio on the phone, as a home-screen widget, and in a full-screen 
 - **Today:** total value, today's change, and today's top movers ranked by dollar impact (the same layout as the Turing desk screen).
 - **Performance:** 1D / WTD / MTD / YTD / 1Y / 5Y / Max chart with net performance for the range.
 - **Holdings:** every holding by value or by today's move, with allocation %. Mutual funds show "prices at close" until they price.
+- **Dividends:** dividends received this year, over the last 12 months, 5 years or all time, with a bar per month or year (tap a bar for its amount). Shows the 12-month income run rate, the monthly average and the yield on today's value, which holdings paid and how much, and every payment with its account. Tap a holding to open it.
 - **Accounts:** each account's value and share of the total (Chris's and Debbie's accounts).
 - **Widget:** total, today's change and as many movers as the widget size allows. Tap to open the app; the ↻ icon refreshes now.
 - **Display mode:** always-on, full-screen, polls every 2 minutes while the market is open (10 min pre/after hours, 30 min otherwise) and right away at the 9:30 open. The total turns amber if data is stale. Dims 8 pm–6 am. Long-press to open the app.
@@ -13,7 +14,7 @@ Shows the portfolio on the phone, as a home-screen widget, and in a full-screen 
 Android 7.0+ (minSdk 24). Kotlin, Jetpack Compose, Material 3, Glance (widget), WorkManager, OkHttp, kotlinx.serialization.
 
 It uses the same Ghostfolio API calls as the HA-Ghostfolio-Card and `applebush_portfolio.py`:
-`POST /api/v1/auth/anonymous`, `GET /api/v2/portfolio/performance?range=…`, `GET /api/v1/portfolio/holdings?range=1d`, `GET /api/v1/account`.
+`POST /api/v1/auth/anonymous`, `GET /api/v2/portfolio/performance?range=…`, `GET /api/v1/portfolio/holdings?range=1d`, `GET /api/v1/account`. The Dividends tab adds `GET /api/v1/portfolio/dividends?groupBy=month|year&range=…` (the numbers behind Ghostfolio's own Dividends chart) and `GET /api/v1/order` (the activity list, filtered to Dividend activities).
 
 ---
 

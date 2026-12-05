@@ -1,6 +1,8 @@
 package org.applebush.portfolio.data
 
 import android.content.Context
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonObject
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -101,6 +103,110 @@ class Repository(private val client: GhostfolioClient) {
             netPerformancePct = pct?.times(100),
             currentValue = perf.num("currentNetWorth", "currentValueInBaseCurrency", "currentValue"),
         )
+    }
+
+    /**
+     * Dividends for one range. The totals and bars come from GET /api/v1/portfolio/dividends (what
+     * Ghostfolio's own Analysis → Dividends chart uses). The per-holding breakdown and payment list
+     * come from the activity list; if that call fails the tab still shows totals and bars.
+     */
+    suspend fun dividends(range: DivRange): DividendSummary = coroutineScope {
+        val group = if (range.byYear) "year" else "month"
+        val main = async { dividendBuckets(group, range.api) }
+        val last12 = if (range == DivRange.Y1) null else async { runCatching { dividendBuckets("month", "1y") }.getOrNull() }
+        val acts = async { runCatching { dividendPayments(range) }.getOrNull() }
+
+        val raw = main.await()
+        val buckets = fillBuckets(raw, range)
+        val trailing = if (range == DivRange.Y1) raw.sumOf { it.value } else last12?.await()?.sumOf { it.value }
+        DividendSummary(
+            range = range,
+            total = raw.sumOf { it.value },
+            buckets = buckets,
+            trailing12 = trailing,
+            payments = acts.await(),
+        )
+    }
+
+    private suspend fun dividendBuckets(groupBy: String, range: String): List<ChartPoint> {
+        val root = client.get("/api/v1/portfolio/dividends?groupBy=$groupBy&range=$range")
+        val list = (root as? JsonObject)?.get("dividends") ?: root
+        return list.items().mapNotNull { d ->
+            val day = parseDay(d.str("date")) ?: return@mapNotNull null
+            ChartPoint(day, d.num("investment", "value") ?: 0.0)
+        }.sortedBy { it.epochDay }
+    }
+
+    /** DIVIDEND activities in the range, newest first. The date filter is repeated here in case the server ignores range. */
+    private suspend fun dividendPayments(range: DivRange): List<DividendPayment> {
+        // Older Ghostfolio versions don't take range on this endpoint; then fetch everything and filter below.
+        val root = runCatching { client.get("/api/v1/order?range=${range.api}") }
+            .getOrElse { client.get("/api/v1/order") }
+        val list = (root as? JsonObject)?.get("activities") ?: root
+        val from = rangeStart(range)
+        return list.items().mapNotNull { a ->
+            if (!a.str("type").equals("DIVIDEND", ignoreCase = true)) return@mapNotNull null
+            val day = parseDay(a.str("date")) ?: return@mapNotNull null
+            if (from != null && day < from) return@mapNotNull null
+            val profile = (a["SymbolProfile"] ?: a["symbolProfile"]) as? JsonObject
+            val amount = a.num("valueInBaseCurrency", "value")
+                ?: run {
+                    val q = a.num("quantity") ?: return@run null
+                    val p = a.num("unitPrice") ?: return@run null
+                    q * p
+                }
+                ?: return@mapNotNull null
+            if (amount <= 0.0) return@mapNotNull null
+            DividendPayment(
+                epochDay = day,
+                symbol = profile?.str("symbol") ?: a.str("symbol") ?: "?",
+                name = profile?.str("name"),
+                dataSource = profile?.str("dataSource") ?: a.str("dataSource"),
+                account = (a["account"] as? JsonObject)?.str("name"),
+                amount = amount,
+            )
+        }.sortedByDescending { it.epochDay }
+    }
+
+    private fun rangeStart(range: DivRange): Long? {
+        val today = LocalDate.now()
+        return when (range) {
+            DivRange.YTD -> today.withDayOfYear(1)
+            DivRange.Y1 -> today.minusYears(1)
+            DivRange.Y5 -> today.minusYears(5)
+            DivRange.MAX -> null
+        }?.toEpochDay()
+    }
+
+    /** Ghostfolio skips months/years with no dividends. Add them as zero so the bars line up with the calendar. */
+    private fun fillBuckets(raw: List<ChartPoint>, range: DivRange): List<ChartPoint> {
+        val today = LocalDate.now()
+        val have = HashMap<Long, Double>()
+        if (range.byYear) {
+            raw.forEach { p ->
+                val k = LocalDate.ofEpochDay(p.epochDay).withDayOfYear(1).toEpochDay()
+                have[k] = (have[k] ?: 0.0) + p.value
+            }
+            val firstYear = when (range) {
+                DivRange.Y5 -> today.year - 5
+                else -> raw.firstOrNull()?.let { LocalDate.ofEpochDay(it.epochDay).year } ?: today.year
+            }
+            return (firstYear..today.year).map { y ->
+                val k = LocalDate.of(y, 1, 1).toEpochDay()
+                ChartPoint(k, have[k] ?: 0.0)
+            }
+        }
+        raw.forEach { p ->
+            val k = LocalDate.ofEpochDay(p.epochDay).withDayOfMonth(1).toEpochDay()
+            have[k] = (have[k] ?: 0.0) + p.value
+        }
+        val thisMonth = today.withDayOfMonth(1)
+        // "1y" starts on this date last year, so its first month is partial: 13 bars, nothing dropped.
+        val first = if (range == DivRange.YTD) today.withDayOfYear(1) else thisMonth.minusMonths(12)
+        return generateSequence(first) { it.plusMonths(1) }
+            .takeWhile { !it.isAfter(thisMonth) }
+            .map { m -> ChartPoint(m.toEpochDay(), have[m.toEpochDay()] ?: 0.0) }
+            .toList()
     }
 
     suspend fun accounts(): List<Account> {

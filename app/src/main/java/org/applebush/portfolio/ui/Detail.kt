@@ -134,13 +134,13 @@ fun HoldingDetail(h: Holding, inAccount: String?) {
 }
 
 /** Value text with an optional colour, so StatCard can show gains in green/red. */
-private data class Styled(val text: String, val color: Color?)
+internal data class Styled(val text: String, val color: Color?)
 
-private fun plain(text: String?) = Styled(text ?: "--", null)
-private fun colored(text: String, v: Double?) = Styled(text, if (v == null) null else gainColor(v))
+internal fun plain(text: String?) = Styled(text ?: "--", null)
+internal fun colored(text: String, v: Double?) = Styled(text, if (v == null) null else gainColor(v))
 
 @Composable
-private fun StatCard(rows: List<Pair<String, Styled>>) {
+internal fun StatCard(rows: List<Pair<String, Styled>>) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg).padding(horizontal = 14.dp)) {
         rows.forEachIndexed { i, (label, value) ->
             if (i > 0) HorizontalDivider(color = Bg, thickness = 1.dp)
@@ -156,7 +156,7 @@ private fun qty(q: Double): String =
     if (q == Math.floor(q)) String.format(Locale.US, "%,.0f", q) else String.format(Locale.US, "%,.4f", q).trimEnd('0')
 
 @Composable
-private fun SectionLabel(text: String) {
+internal fun SectionLabel(text: String) {
     Text(
         text.uppercase(), color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.5.sp, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
