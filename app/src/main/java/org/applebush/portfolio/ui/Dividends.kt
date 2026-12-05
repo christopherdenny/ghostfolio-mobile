@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,7 +45,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.applebush.portfolio.data.AlphaVantage
 import org.applebush.portfolio.data.ChartPoint
+import org.applebush.portfolio.data.DividendEstimate
+import org.applebush.portfolio.data.Store
 import org.applebush.portfolio.data.DivRange
 import org.applebush.portfolio.data.DividendPayment
 import org.applebush.portfolio.data.DividendSummary
@@ -68,6 +72,28 @@ fun DividendsTab(snap: Snapshot?, refreshTick: Int, onOpen: (Holding) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var showAll by rememberSaveable(range) { mutableStateOf(false) }
+
+    // Forward estimate from Alpha Vantage. Independent of the range chips.
+    val store = remember { Store(ctx) }
+    val hasKey = remember(refreshTick) { store.alphaVantageKey != null }
+    var avCache by remember { mutableStateOf(store.avCache()) }
+    var avStatus by remember { mutableStateOf<String?>(null) }
+    var avNote by remember { mutableStateOf<String?>(null) }
+    val haveHoldings = snap?.holdings?.isNotEmpty() == true
+    LaunchedEffect(hasKey, refreshTick, haveHoldings) {
+        val holdings = snap?.holdings ?: return@LaunchedEffect
+        if (!hasKey || holdings.isEmpty()) return@LaunchedEffect
+        avNote = null
+        try {
+            avNote = AlphaVantage.refresh(store, holdings) { done, of, c ->
+                avCache = c
+                avStatus = "Updating estimates from Alpha Vantage… $done of $of"
+            }
+        } finally {
+            avStatus = null
+        }
+    }
+    val est = remember(snap, avCache) { snap?.let { AlphaVantage.estimate(it.holdings, avCache) } }
 
     LaunchedEffect(range, refreshTick) {
         if (cache.containsKey(range)) return@LaunchedEffect
@@ -95,6 +121,7 @@ fun DividendsTab(snap: Snapshot?, refreshTick: Int, onOpen: (Holding) -> Unit) {
         error?.let { item { ErrorCard(it) } }
         if (d == null) {
             item { Text(if (loading) "Loading…" else "", color = Muted, modifier = Modifier.padding(top = 8.dp)) }
+            estimateItems(hasKey, est, null, avStatus, avNote, snap, onOpen)
             return@LazyColumn
         }
 
@@ -114,6 +141,7 @@ fun DividendsTab(snap: Snapshot?, refreshTick: Int, onOpen: (Holding) -> Unit) {
                     color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp),
                 )
             }
+            estimateItems(hasKey, est, null, avStatus, avNote, snap, onOpen)
             return@LazyColumn
         }
 
@@ -148,6 +176,9 @@ fun DividendsTab(snap: Snapshot?, refreshTick: Int, onOpen: (Holding) -> Unit) {
                 )
             }
         }
+
+        // ---- forward estimate
+        estimateItems(hasKey, est, ttm, avStatus, avNote, snap, onOpen)
 
         // ---- by holding
         val payments = d.payments
@@ -223,18 +254,137 @@ private fun PaymentRow(p: DividendPayment) {
     }
 }
 
+// ---------------------------------------------------------------- forward estimate
+
+private fun LazyListScope.estimateItems(
+    hasKey: Boolean,
+    est: DividendEstimate?,
+    received12: Double?,
+    status: String?,
+    note: String?,
+    snap: Snapshot?,
+    onOpen: (Holding) -> Unit,
+) {
+    item { SectionLabel("Next 12 months (estimate)") }
+    if (!hasKey) {
+        item {
+            Text(
+                "Add an Alpha Vantage API key in Settings to estimate the next 12 months of dividends " +
+                    "from what you hold today.",
+                color = Muted, fontSize = 12.sp,
+            )
+        }
+        return
+    }
+    status?.let { item { Text(it, color = Muted, fontSize = 12.sp) } }
+    note?.let { item { Text(it, color = Muted, fontSize = 12.sp) } }
+    if (est == null || (est.holdings.isEmpty() && est.noDividends.isEmpty())) {
+        if (status == null && note == null) {
+            item { Text("Waiting for the first lookup.", color = Muted, fontSize = 12.sp) }
+        }
+        return
+    }
+
+    item {
+        val total = snap?.total?.takeIf { it > 0 }
+        val vs = received12?.takeIf { it > 0 && est.waiting.isEmpty() }?.let { est.annual - it }
+        StatCard(
+            listOfNotNull(
+                "Expected income" to plain(Fmt.money(est.annual)),
+                "Per month (average)" to plain(Fmt.money(est.annual / 12)),
+                total?.let { "Yield on today's value" to plain(String.format(Locale.US, "%.2f%%", est.annual / it * 100)) },
+                vs?.let { "Compared with last 12 months" to colored(Fmt.change(it), it) },
+            )
+        )
+    }
+    if (est.months.any { it.value > 0 }) {
+        item {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg).padding(14.dp)) {
+                BarChart(est.months, byYear = false, future = true)
+            }
+        }
+    }
+
+    if (est.upcoming.isNotEmpty()) {
+        item { SectionLabel("Declared, not yet paid") }
+        items(est.upcoming) { u ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(payDay(u.payEpochDay ?: u.exEpochDay), color = Muted, fontSize = 13.sp, modifier = Modifier.width(84.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(u.symbol, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
+                    Text(
+                        "ex-date ${payDay(u.exEpochDay)} · $" +
+                            String.format(Locale.US, "%.4f", u.perShare).trimEnd('0').trimEnd('.') + "/share",
+                        color = Muted, fontSize = 11.sp, maxLines = 1,
+                    )
+                }
+                Text(Fmt.money(u.amount, cents = true), color = Good, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+
+    if (est.holdings.isNotEmpty()) {
+        item { SectionLabel("Expected by holding") }
+        items(est.holdings, key = { "est-" + it.symbol }) { h ->
+            val held = snap?.holdings?.firstOrNull { it.symbol == h.symbol }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg)
+                    .clickable(enabled = held != null) { held?.let(onOpen) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(h.symbol, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
+                    Text(
+                        listOfNotNull(
+                            AlphaVantage.frequencyWords(h.paymentsPerYear),
+                            h.growthPct?.let { (if (it >= 0) "+" else "−") + String.format(Locale.US, "%.1f%%/yr over 5 yrs", kotlin.math.abs(it)) },
+                        ).joinToString(" · "),
+                        color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(Fmt.money(h.annual, cents = h.annual < 1000), fontWeight = FontWeight.Bold, color = TextMain)
+                    h.yieldPct?.let { Text(String.format(Locale.US, "%.2f%% yield", it), color = Muted, fontSize = 12.sp) }
+                }
+            }
+        }
+    }
+
+    item {
+        val lines = buildList {
+            add(
+                "Assumes each holding keeps paying per share what it paid over its last year of payments, " +
+                    "on the shares you hold today. Growth is the yearly change in per-share dividends over the last five full years."
+            )
+            if (est.waiting.isNotEmpty()) {
+                add("Not looked up yet (${est.waiting.size}): ${est.waiting.joinToString(", ")}. The free key allows 25 lookups a day, so these load over the next day or two.")
+            }
+            if (est.noDividends.isNotEmpty()) {
+                add("No dividends in the last year, or not known to Alpha Vantage: ${est.noDividends.joinToString(", ")}.")
+            }
+        }
+        Text(lines.joinToString("\n\n"), color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
 // ---------------------------------------------------------------- bar chart
 
 /** One bar per bucket. Tap a bar to read its amount; the latest bucket is selected to start. */
 @Composable
-private fun BarChart(points: List<ChartPoint>, byYear: Boolean) {
+private fun BarChart(points: List<ChartPoint>, byYear: Boolean, future: Boolean = false) {
     if (points.isEmpty()) return
-    var selected by remember(points) { mutableStateOf(points.lastIndex) }
+    var selected by remember(points) { mutableStateOf(if (future) 0 else points.lastIndex) }
     val sel = points.getOrNull(selected) ?: points.last()
     val max = points.maxOf { it.value }.takeIf { it > 0 } ?: 1.0
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-        Text(bucketName(sel.epochDay, byYear), color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(if (future) LocalDate.ofEpochDay(sel.epochDay).format(MONTH_YEAR) else bucketName(sel.epochDay, byYear), color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
         Text(Fmt.money(sel.value, cents = sel.value < 1000), color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     }
     Spacer(Modifier.height(10.dp))

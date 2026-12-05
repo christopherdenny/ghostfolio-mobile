@@ -58,6 +58,36 @@ class Store(context: Context) {
 
     fun saveSnapshot(s: Snapshot) = putSecret(K_SNAPSHOT, JSON.encodeToString(s))
 
+    // ---------------------------------------------------------------- Alpha Vantage (dividend estimates)
+    /** Optional. Encrypted like the Ghostfolio token. */
+    var alphaVantageKey: String?
+        get() = getSecret(K_AV_KEY)
+        set(v) = putSecret(K_AV_KEY, v?.trim()?.ifBlank { null })
+
+    /** Per-share dividend history by symbol. Encrypted because the symbols say what you own. */
+    fun avCache(): AvCache = getSecret(K_AV_CACHE)?.let {
+        runCatching { JSON.decodeFromString<AvCache>(it) }.getOrNull()
+    } ?: AvCache()
+
+    fun saveAvCache(c: AvCache) = putSecret(K_AV_CACHE, JSON.encodeToString(c))
+
+    /** Requests left today under [cap]. The count resets each UTC day, as Alpha Vantage's does. */
+    fun avRequestsLeft(cap: Int): Int =
+        if (plain.getString(K_AV_DAY, null) != utcToday()) cap
+        else (cap - plain.getInt(K_AV_COUNT, 0)).coerceAtLeast(0)
+
+    fun avSpend() {
+        val today = utcToday()
+        val used = if (plain.getString(K_AV_DAY, null) == today) plain.getInt(K_AV_COUNT, 0) else 0
+        plain.edit().putString(K_AV_DAY, today).putInt(K_AV_COUNT, used + 1).apply()
+    }
+
+    fun avSpendAll(cap: Int) {
+        plain.edit().putString(K_AV_DAY, utcToday()).putInt(K_AV_COUNT, cap).apply()
+    }
+
+    private fun utcToday(): String = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
+
     var lastError: String?
         get() = plain.getString(K_ERROR, null)
         set(v) { plain.edit().putString(K_ERROR, v).apply() }
@@ -138,6 +168,10 @@ class Store(context: Context) {
         private const val K_CF_SECRET = "cf_secret"
         private const val K_SNAPSHOT = "snapshot"
         private const val K_ERROR = "last_error"
+        private const val K_AV_KEY = "av_key"
+        private const val K_AV_CACHE = "av_cache"
+        private const val K_AV_DAY = "av_day"
+        private const val K_AV_COUNT = "av_count"
         private const val K_HIDE_WIDGET = "hide_widget_amounts"
         private const val K_SECURE = "block_screenshots"
         private const val K_DIM = "dim_overnight"

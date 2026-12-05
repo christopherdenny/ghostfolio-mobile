@@ -62,6 +62,8 @@ fun SettingsScreen(store: Store, isSetup: Boolean, onDone: () -> Unit, onBack: (
     var secure by remember { mutableStateOf(store.blockScreenshots) }
     var dim by remember { mutableStateOf(store.dimOvernight) }
     var kiosk by remember { mutableStateOf(store.kioskLauncher) }
+    var avKey by remember { mutableStateOf("") }
+    var avSaved by remember { mutableStateOf(store.alphaVantageKey != null) }
 
     if (onBack != null) BackHandler(onBack = onBack)
 
@@ -154,6 +156,40 @@ fun SettingsScreen(store: Store, isSetup: Boolean, onDone: () -> Unit, onBack: (
         ) { Text(if (busy) "Testing…" else "Test and save") }
 
         if (isSetup) return@Column
+
+        Spacer(Modifier.height(8.dp))
+        Text("Dividend estimates (optional)", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "An Alpha Vantage API key lets the Dividends tab estimate the next 12 months from each holding's " +
+                "dividend history. The free key allows 25 lookups a day, so each holding is checked about once a week. " +
+                "Only ticker symbols are sent to Alpha Vantage, never amounts or share counts.",
+            color = Muted, fontSize = 12.sp,
+        )
+        OutlinedTextField(
+            value = avKey, onValueChange = { avKey = it },
+            label = { Text("Alpha Vantage API key") },
+            placeholder = { if (avSaved) Text("Saved. Leave blank to keep it") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = avKey.isNotBlank(),
+                onClick = {
+                    store.alphaVantageKey = avKey
+                    avKey = ""
+                    avSaved = true
+                },
+            ) { Text("Save key") }
+            if (avSaved) {
+                OutlinedButton(onClick = {
+                    store.alphaVantageKey = null
+                    avSaved = false
+                }) { Text("Remove key") }
+            }
+        }
 
         Spacer(Modifier.height(8.dp))
         Text("Privacy and display", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
