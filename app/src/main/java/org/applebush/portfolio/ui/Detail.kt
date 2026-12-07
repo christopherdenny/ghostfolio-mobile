@@ -38,6 +38,9 @@ import org.applebush.portfolio.data.RangePerformance
 import org.applebush.portfolio.data.Holding
 import org.applebush.portfolio.data.HoldingExtra
 import org.applebush.portfolio.data.Repository
+import org.applebush.portfolio.data.Store
+import org.applebush.portfolio.data.Valuation
+import org.applebush.portfolio.data.Yahoo
 import java.util.Locale
 
 // ---------------------------------------------------------------- one holding
@@ -56,6 +59,20 @@ fun HoldingDetail(h: Holding, inAccount: String?) {
     LaunchedEffect(h.symbol, h.dataSource) {
         extra = runCatching { Repository.get(ctx)?.holdingExtra(h) }.getOrNull()
         extraTried = true
+    }
+
+    // Buy/Sell analysis: show the cached result straight away, then refresh it if it's over a day old.
+    var valuation by remember(h.symbol) { mutableStateOf<Valuation?>(null) }
+    var valuationError by remember(h.symbol) { mutableStateOf<String?>(null) }
+    LaunchedEffect(h.symbol) {
+        if (!Yahoo.eligible(h)) return@LaunchedEffect
+        val store = Store(ctx)
+        valuation = store.valuationCache().entries[h.symbol]
+        try {
+            valuation = Yahoo.one(store, h.symbol)
+        } catch (e: Exception) {
+            valuationError = e.message ?: e.javaClass.simpleName
+        }
     }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -116,6 +133,8 @@ fun HoldingDetail(h: Holding, inAccount: String?) {
                 color = Muted, fontSize = 11.sp,
             )
         }
+
+        valuationItems(h, valuation, valuationError.takeIf { valuation == null })
 
         item { SectionLabel("Classification") }
         item {

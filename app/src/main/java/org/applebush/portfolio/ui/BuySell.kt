@@ -1,5 +1,10 @@
 package org.applebush.portfolio.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -164,4 +169,146 @@ private fun analystLine(v: Valuation): String? {
     }
     if (rec == null && target == null) return null
     return "Analysts: " + listOfNotNull(rec, target).joinToString(" · ")
+}
+
+// ---------------------------------------------------------------- holding detail section
+
+private val CHECKED = java.text.SimpleDateFormat("MMM d, h:mm a", Locale.US)
+
+/**
+ * The Buy/Sell analysis for one holding, shown on its detail page: verdict, where it sits on the PEG
+ * scale, every input, Yahoo's analyst view, and the prices at which the verdict would change.
+ */
+internal fun LazyListScope.valuationItems(h: Holding, v: Valuation?, error: String?) {
+    val fundLike = h.isDiversified || h.assetSubClass.equals("ETF", ignoreCase = true)
+    if (!fundLike && !Yahoo.eligible(h)) return   // cash, crypto, metals: nothing to say
+    item { SectionLabel("Buy/Sell analysis") }
+    if (fundLike) {
+        item {
+            Text(
+                "Funds and ETFs aren't rated: the Lynch PEG rule needs one company's earnings forecast.",
+                color = Muted, fontSize = 12.sp,
+            )
+        }
+        return
+    }
+    if (v == null) {
+        item {
+            Text(
+                error?.let { "Yahoo didn't answer ($it). It changes its API now and then; try again later." }
+                    ?: "Checking Yahoo…",
+                color = if (error != null) Warn else Muted, fontSize = 12.sp,
+            )
+        }
+        return
+    }
+
+    item { VerdictCard(v) }
+
+    item {
+        StatCard(
+            listOfNotNull(
+                "Lynch PEG" to plain(v.lynchPeg?.let { String.format(Locale.US, "%.2f", it) }),
+                "Forward P/E" to plain(v.forwardPe?.let { String.format(Locale.US, "%.1f", it) }),
+                ("Earnings growth" + periodWords(v.growthPeriod).trim().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty())
+                    to plain(v.growth?.let { String.format(Locale.US, "%.1f%%", it * 100) }),
+                "Dividend yield" to plain(String.format(Locale.US, "%.2f%%", (v.dividendYield ?: 0.0) * 100)),
+                v.standardPeg?.let { "Yahoo's PEG (5-yr growth)" to plain(String.format(Locale.US, "%.2f", it)) },
+                v.analysts?.let { "Analyst consensus" to plain(it.replace('_', ' ').replaceFirstChar(Char::uppercase)) },
+                v.targetPrice?.let { t ->
+                    val up = v.price?.takeIf { it > 0 }?.let { p -> (t / p - 1) * 100 }
+                    "Analyst target" to colored(
+                        Fmt.money(t, cents = true) + (up?.let { String.format(Locale.US, " (%+.0f%%)", it) } ?: ""),
+                        up,
+                    )
+                },
+                v.price?.let { "Price used" to plain(Fmt.money(it, cents = true)) },
+            )
+        )
+    }
+
+    // What would flip it, at today's estimates.
+    val buyBelow = v.priceAtPeg(Valuation.BUY_BELOW)
+    val sellAbove = v.priceAtPeg(Valuation.SELL_ABOVE)
+    if (buyBelow != null && sellAbove != null && v.price != null) {
+        item {
+            Text(
+                "At today's earnings and growth estimates this would be a Buy below ${Fmt.money(buyBelow, cents = true)} " +
+                    "and a Sell above ${Fmt.money(sellAbove, cents = true)}. It's at ${Fmt.money(v.price, cents = true)}.",
+                color = TextMain, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+
+    item {
+        val caveat = when {
+            (v.forwardPe ?: 0.0) < 0 ->
+                "Forward P/E is negative because Yahoo expects a loss. The rule still scores that under 1.0, " +
+                    "but a loss-maker isn't cheap on earnings: treat this one as not rated.\n\n"
+            v.growthPeriod == "0y" ->
+                "Growth is Yahoo's estimate for this year, as the Home Assistant integration uses; " +
+                    "a one-year estimate can swing the PEG a lot.\n\n"
+            else -> ""
+        }
+        Text(
+            caveat + "Lynch PEG = forward P/E ÷ (growth % + yield %). Under 1.0 is Buy, over 2.0 Sell, the same as " +
+                "the Buy/Sell tab. From Yahoo Finance, checked ${CHECKED.format(java.util.Date(v.fetchedAt))}. " +
+                "A prompt for a closer look, not a trade signal on its own.",
+            color = Muted, fontSize = 11.sp,
+        )
+    }
+}
+
+@Composable
+private fun VerdictCard(v: Valuation) {
+    val (label, color) = when (v.verdict) {
+        Verdict.BUY -> "Buy" to Good
+        Verdict.SELL -> "Sell" to Bad
+        Verdict.NEUTRAL -> "Fairly valued" to TextMain
+        Verdict.UNRATED -> "Not rated" to Muted
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(label, color = color, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            v.lynchPeg?.let {
+                Text(String.format(Locale.US, "PEG %.2f", it), color = color, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        val peg = v.lynchPeg
+        if (peg == null) {
+            Text(unratedReason(v), color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            return@Column
+        }
+        Spacer(Modifier.height(12.dp))
+        PegScale(peg)
+    }
+}
+
+private fun unratedReason(v: Valuation): String = when {
+    v.forwardPe == null -> "Yahoo has no forward P/E for it, usually because there's no earnings forecast."
+    v.growth == null -> "Yahoo has no earnings-growth estimate for it."
+    else -> "Expected growth plus dividend yield is zero or negative, so the PEG can't be worked out."
+}
+
+/** 0–3 scale: Buy zone under 1, fair 1–2, Sell over 2, with a marker at this stock's PEG. */
+@Composable
+private fun PegScale(peg: Double) {
+    val max = 3.0
+    Canvas(Modifier.fillMaxWidth().height(22.dp)) {
+        val w = size.width
+        val barTop = size.height * 0.35f
+        val barH = size.height * 0.4f
+        fun x(p: Double) = (p.coerceIn(0.0, max) / max).toFloat() * w
+        drawRect(Good.copy(alpha = 0.35f), topLeft = Offset(0f, barTop), size = Size(x(1.0), barH))
+        drawRect(Muted.copy(alpha = 0.25f), topLeft = Offset(x(1.0), barTop), size = Size(x(2.0) - x(1.0), barH))
+        drawRect(Bad.copy(alpha = 0.35f), topLeft = Offset(x(2.0), barTop), size = Size(w - x(2.0), barH))
+        val mx = x(peg)
+        drawCircle(TextMain, radius = size.height * 0.32f, center = Offset(mx, barTop + barH / 2))
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+        Text("0", color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+        Text("1.0", color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+        Text("2.0", color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+        Text("3+", color = Muted, fontSize = 10.sp)
+    }
 }

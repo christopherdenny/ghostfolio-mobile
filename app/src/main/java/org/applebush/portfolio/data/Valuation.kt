@@ -48,6 +48,20 @@ data class Valuation(
         else -> Verdict.NEUTRAL
     }
 
+    /** Growth % + yield %, the Lynch denominator. */
+    val pegDenominator: Double? get() = growth?.let { it * 100 + (dividendYield ?: 0.0) * 100 }
+
+    /**
+     * Share price at which the Lynch PEG would equal [peg], holding Yahoo's earnings and growth
+     * estimates fixed (forward P/E scales with price, so PEG does too). Null when it can't be worked out.
+     */
+    fun priceAtPeg(peg: Double): Double? {
+        val p = price ?: return null
+        val pe = forwardPe?.takeIf { it > 0 } ?: return null
+        val d = pegDenominator?.takeIf { it > 0 } ?: return null
+        return p * peg / (pe / d)
+    }
+
     companion object {
         const val BUY_BELOW = 1.0
         const val SELL_ABOVE = 2.0
@@ -132,6 +146,20 @@ object Yahoo {
         if (failures == 0) null
         else "Yahoo didn't answer for $failures of ${due.size} (${lastError}). It changes its API now and then; " +
             "older results are shown where there are any."
+    }
+
+    /**
+     * One holding, for its detail page: the cached result if it's under [maxAge], otherwise a fresh
+     * lookup that is also saved to the shared cache (so the Buy/Sell tab benefits too).
+     */
+    suspend fun one(store: Store, symbol: String, maxAge: Long = MAX_AGE_MS): Valuation = withContext(Dispatchers.IO) {
+        store.valuationCache().entries[symbol]
+            ?.takeIf { System.currentTimeMillis() - it.fetchedAt <= maxAge }
+            ?.let { return@withContext it }
+        val v = fetch(symbol)
+        val latest = store.valuationCache()   // re-read: the tab may have saved others meanwhile
+        store.saveValuationCache(latest.copy(entries = latest.entries + (symbol to v)))
+        v
     }
 
     private fun get(url: HttpUrl): Pair<Int, String> =
