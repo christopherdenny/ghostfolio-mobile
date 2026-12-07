@@ -88,6 +88,13 @@ class Store(context: Context) {
 
     private fun utcToday(): String = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
 
+    /** Yahoo valuation inputs by symbol, encrypted for the same reason as the dividend cache. */
+    fun valuationCache(): ValuationCache = getSecret(K_VAL_CACHE)?.let {
+        runCatching { JSON.decodeFromString<ValuationCache>(it) }.getOrNull()
+    } ?: ValuationCache()
+
+    fun saveValuationCache(c: ValuationCache) = putSecret(K_VAL_CACHE, JSON.encodeToString(c))
+
     var lastError: String?
         get() = plain.getString(K_ERROR, null)
         set(v) { plain.edit().putString(K_ERROR, v).apply() }
@@ -169,6 +176,7 @@ class Store(context: Context) {
         private const val K_SNAPSHOT = "snapshot"
         private const val K_ERROR = "last_error"
         private const val K_AV_KEY = "av_key"
+        private const val K_VAL_CACHE = "valuation_cache"
         private const val K_AV_CACHE = "av_cache"
         private const val K_AV_DAY = "av_day"
         private const val K_AV_COUNT = "av_count"

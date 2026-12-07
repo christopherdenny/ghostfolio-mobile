@@ -147,9 +147,15 @@ class PortfolioWidget : GlanceAppWidget() {
 
             Spacer(GlanceModifier.defaultWeight())
             Text(
-                if (error != null) "Last poll failed · ${Fmt.time(snap.fetchedAt)}"
-                else "${session.label} · ${Fmt.time(snap.fetchedAt)}",
-                style = TextStyle(color = ColorProvider(if (error != null || stale) WARN else MUTED), fontSize = 10.sp),
+                when {
+                    error != null -> "Last poll failed · ${Fmt.time(snap.fetchedAt)}"
+                    snap.pricesDelayed != null -> "Prices delayed · ${Fmt.time(snap.fetchedAt)}"
+                    else -> "${session.label} · ${Fmt.time(snap.fetchedAt)}"
+                },
+                style = TextStyle(
+                    color = ColorProvider(if (error != null || stale || snap.pricesDelayed != null) WARN else MUTED),
+                    fontSize = 10.sp,
+                ),
                 maxLines = 1,
             )
         }

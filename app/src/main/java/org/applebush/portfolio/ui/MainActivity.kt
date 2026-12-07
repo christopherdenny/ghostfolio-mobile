@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.ArrowBack
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -65,6 +68,7 @@ import androidx.glance.appwidget.updateAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.applebush.portfolio.data.Account
+import org.applebush.portfolio.data.AccountDividends
 import org.applebush.portfolio.data.Holding
 import org.applebush.portfolio.data.Market
 import org.applebush.portfolio.data.Range
@@ -120,6 +124,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     TODAY("Today", Icons.Filled.Home),
     PERFORMANCE("Performance", Icons.Filled.DateRange),
     HOLDINGS("Holdings", Icons.Filled.List),
+    BUYSELL("Buy/Sell", Icons.Filled.ThumbUp),
     DIVIDENDS("Dividends", DividendIcon),
     ACCOUNTS("Accounts", Icons.Filled.AccountBox),
 }
@@ -187,7 +192,7 @@ private fun Home(store: Store, onSettings: () -> Unit) {
                         TextButton(onClick = { ctx.startActivity(Intent(ctx, DisplayActivity::class.java)) }) {
                             Text("Display")
                         }
-                        IconButton(onClick = { refreshTick++; scope.launch { load() } }) {
+                        IconButton(onClick = { refreshTick++; Repository.get(ctx)?.invalidate(); scope.launch { load() } }) {
                             Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                         }
                         IconButton(onClick = onSettings) {
@@ -223,6 +228,7 @@ private fun Home(store: Store, onSettings: () -> Unit) {
                     Tab.TODAY -> TodayTab(snap, error, onOpen = { openHolding = it })
                     Tab.PERFORMANCE -> PerformanceTab()
                     Tab.HOLDINGS -> HoldingsTab(snap, onOpen = { openHolding = it })
+                    Tab.BUYSELL -> BuySellTab(snap, refreshTick, onOpen = { openHolding = it })
                     Tab.DIVIDENDS -> DividendsTab(snap, refreshTick, onOpen = { openHolding = it })
                     Tab.ACCOUNTS -> AccountsTab(onOpen = { openAccount = it })
                 }
@@ -256,6 +262,9 @@ private fun TodayTab(snap: Snapshot?, error: String?, onOpen: (Holding) -> Unit)
                     color = if (session.live) Good else Muted, fontSize = 12.sp,
                 )
             }
+        }
+        snap.pricesDelayed?.let { msg ->
+            item { Text(msg, color = Warn, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
         }
         item { SectionTitle("Top movers today") }
         val movers = snap.movers
@@ -313,7 +322,7 @@ private fun PerformanceTab() {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(Range.entries.toList()) { r ->
                 FilterChip(selected = r == range, onClick = { range = r }, label = { Text(r.label) })
@@ -334,8 +343,21 @@ private fun PerformanceTab() {
         Spacer(Modifier.height(16.dp))
         LineChart(d.points, Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))
+        Text("Net worth over the range.", color = Muted, fontSize = 11.sp)
+        Spacer(Modifier.height(12.dp))
+        StatCard(
+            listOfNotNull(
+                "Gain (${range.label})" to colored(Fmt.change(d.netPerformance), d.netPerformance),
+                "Time-weighted return" to colored(Fmt.pct(d.netPerformancePct), d.netPerformancePct),
+                // On cost only makes sense measured from the start.
+                if (range == Range.MAX) d.simplePct?.let { "Simple gain on cost" to colored(Fmt.pct(it), it) } else null,
+            )
+        )
+        Spacer(Modifier.height(8.dp))
         Text(
-            "Net worth over the range. Change is Ghostfolio's net performance (excludes deposits).",
+            "Time-weighted return is Ghostfolio's return on average investment: it measures how the investments " +
+                "did, and money going in or out doesn't move it. Simple gain on cost divides the total gain by what's " +
+                "invested, so withdrawals skew it. Once RMDs and the house withdrawal start, go by the time-weighted figure.",
             color = Muted, fontSize = 11.sp,
         )
     }
@@ -376,8 +398,18 @@ private fun HoldingsTab(snap: Snapshot?, onOpen: (Holding) -> Unit) {
                 Column(horizontalAlignment = Alignment.End) {
                     Text(Fmt.money(h.value), fontWeight = FontWeight.Bold, color = TextMain)
                     Text(
-                        if (h.moved) "${Fmt.change(h.dayUsd)}  ${Fmt.pct(h.dayPct)}" else if (h.isFund) "prices at close" else "unchanged",
-                        color = if (h.moved) gainColor(h.dayUsd) else Muted, fontSize = 12.sp,
+                        when {
+                            h.moved -> "${Fmt.change(h.dayUsd)}  ${Fmt.pct(h.dayPct)}"
+                            snap?.isDelayed(h) == true -> "price delayed"
+                            h.isFund -> "prices at close"
+                            else -> "unchanged"
+                        },
+                        color = when {
+                            h.moved -> gainColor(h.dayUsd)
+                            snap?.isDelayed(h) == true -> Warn
+                            else -> Muted
+                        },
+                        fontSize = 12.sp,
                     )
                 }
             }
@@ -391,6 +423,7 @@ private fun HoldingsTab(snap: Snapshot?, onOpen: (Holding) -> Unit) {
 private fun AccountsTab(onOpen: (Account) -> Unit) {
     val ctx = LocalContext.current
     var accounts by remember { mutableStateOf<List<Account>?>(null) }
+    var divs by remember { mutableStateOf<Map<String, AccountDividends>>(emptyMap()) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         val repo = Repository.get(ctx) ?: return@LaunchedEffect
@@ -399,6 +432,8 @@ private fun AccountsTab(onOpen: (Account) -> Unit) {
         } catch (e: Exception) {
             error = e.message ?: e.javaClass.simpleName
         }
+        // Optional extra: if the activity list can't be read, rows just show no dividend line.
+        divs = runCatching { repo.dividendsByAccount() }.getOrDefault(emptyMap())
     }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         error?.let { item { ErrorCard(it) } }
@@ -420,6 +455,9 @@ private fun AccountsTab(onOpen: (Account) -> Unit) {
                         listOfNotNull(a.platform, String.format(java.util.Locale.US, "%.1f%%", a.value / total * 100)).joinToString(" · "),
                         color = Muted, fontSize = 11.sp,
                     )
+                    a.id?.let { divs[it] }?.takeIf { it.last12 > 0 }?.let { d ->
+                        Text("${Fmt.money(d.last12)} dividends, last 12 months", color = Good, fontSize = 11.sp)
+                    }
                 }
                 Text(Fmt.money(a.value), fontWeight = FontWeight.Bold, color = TextMain)
             }

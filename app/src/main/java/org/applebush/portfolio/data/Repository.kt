@@ -22,6 +22,7 @@ class Repository(private val client: GhostfolioClient) {
         val holdJson = (holdRoot as? JsonObject)?.get("holdings") ?: holdRoot
 
         val holdings = parseHoldings(holdJson)
+        val down = downProviders(holdings)
 
         val dayPct = perf.num("netPerformancePercentageWithCurrencyEffect", "netPerformancePercentage")
         return Snapshot(
@@ -30,7 +31,28 @@ class Repository(private val client: GhostfolioClient) {
             dayPct = dayPct?.times(100),
             holdings = holdings,
             fetchedAt = System.currentTimeMillis(),
+            downProviders = down,
         )
+    }
+
+    /**
+     * Price sources in use that Ghostfolio reports as failing (GET /api/v1/health/data-provider/X,
+     * the same check the Home Assistant integration makes). Only a 5xx counts as down: an older
+     * Ghostfolio without this endpoint answers 404, which says nothing about prices.
+     */
+    private suspend fun downProviders(holdings: List<Holding>): List<String> {
+        // Only matters while prices should be moving, and the check may make Ghostfolio do a live test
+        // lookup, so skip it otherwise and never let it hold up a refresh for more than 5 seconds.
+        if (!Market.session().live) return emptyList()
+        return kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+            coroutineScope {
+                holdings.mapNotNull { it.dataSource?.uppercase() }.distinct()
+                    .filter { it != "MANUAL" }
+                    .map { code -> async { code to runCatching { client.status("/api/v1/health/data-provider/$code") }.getOrNull() } }
+                    .mapNotNull { d -> d.await().let { (code, st) -> if (st != null && st >= 500) code else null } }
+                    .sorted()
+            }
+        } ?: emptyList()
     }
 
     /** Holdings inside one account (same filter the HA card uses), with today's moves. */
@@ -86,9 +108,10 @@ class Repository(private val client: GhostfolioClient) {
             )
         }.sortedByDescending { it.value }
 
-    /** Chart and headline numbers for one range (1D … Max). */
-    suspend fun performance(range: Range): RangePerformance {
-        val root = client.get("/api/v2/portfolio/performance?range=${range.api}") as? JsonObject
+    /** Chart and headline numbers for one range (1D … Max), for everything or for one account. */
+    suspend fun performance(range: Range, accountId: String? = null): RangePerformance {
+        val filter = accountId?.let { "&accounts=" + android.net.Uri.encode(it) } ?: ""
+        val root = client.get("/api/v2/portfolio/performance?range=${range.api}$filter") as? JsonObject
             ?: throw GhostfolioException("Unexpected performance response")
         val perf = root["performance"] as? JsonObject ?: root
         val points = root["chart"].items().mapNotNull { p ->
@@ -102,6 +125,7 @@ class Repository(private val client: GhostfolioClient) {
             netPerformance = perf.num("netPerformanceWithCurrencyEffect", "netPerformance"),
             netPerformancePct = pct?.times(100),
             currentValue = perf.num("currentNetWorth", "currentValueInBaseCurrency", "currentValue"),
+            totalInvestment = perf.num("totalInvestmentValueWithCurrencyEffect", "totalInvestment"),
         )
     }
 
@@ -138,18 +162,25 @@ class Repository(private val client: GhostfolioClient) {
         }.sortedBy { it.epochDay }
     }
 
-    /**
-     * DIVIDEND activities in the range, newest first. Ghostfolio has moved the activity list between
-     * versions, so this tries /api/v1/order, then /api/v1/activities, then /api/v1/export (the documented
-     * export, which has every activity but no account names inline). Each is tried with range first.
-     * The date filter is repeated here in case the server ignores range.
-     */
+    @Volatile private var activityCache: Pair<Long, List<DividendPayment>>? = null
+
+    /** Forget cached activities, so the next look picks up new dividends. Called by the top-bar ↻. */
+    fun invalidate() { activityCache = null }
+
     private suspend fun dividendPayments(range: DivRange): List<DividendPayment> {
-        val tries = listOf(
-            "/api/v1/order?range=${range.api}", "/api/v1/order",
-            "/api/v1/activities?range=${range.api}", "/api/v1/activities",
-            "/api/v1/export",
-        )
+        val from = rangeStart(range)
+        return allDividendPayments().filter { from == null || it.epochDay >= from }
+    }
+
+    /**
+     * Every DIVIDEND activity, newest first, kept for 10 minutes so the Dividends and Accounts tabs
+     * share one download. Ghostfolio has moved the activity list between versions: /api/v1/activities
+     * is current (what the Home Assistant integration uses), /api/v1/order is older, and /api/v1/export
+     * is the documented export (no account names inline, so they're looked up from its account list).
+     */
+    suspend fun allDividendPayments(): List<DividendPayment> {
+        activityCache?.let { (at, list) -> if (System.currentTimeMillis() - at < 10 * 60_000L) return list }
+        val tries = listOf("/api/v1/activities", "/api/v1/order", "/api/v1/export")
         var root: JsonObject? = null
         var firstError: Exception? = null
         for (path in tries) {
@@ -163,16 +194,13 @@ class Repository(private val client: GhostfolioClient) {
         if (root == null) {
             throw GhostfolioException("Activity list unavailable: " + (firstError?.message ?: "no endpoint returned activities"))
         }
-        // The export lists accounts separately; activities there carry only accountId.
         val accountNames = root["accounts"].items().mapNotNull { acc ->
             val id = acc.str("id") ?: return@mapNotNull null
             id to (acc.str("name") ?: return@mapNotNull null)
         }.toMap()
-        val from = rangeStart(range)
-        return root["activities"].items().mapNotNull { a ->
+        val list = root["activities"].items().mapNotNull { a ->
             if (!a.str("type").equals("DIVIDEND", ignoreCase = true)) return@mapNotNull null
             val day = parseDay(a.str("date")) ?: return@mapNotNull null
-            if (from != null && day < from) return@mapNotNull null
             val profile = (a["SymbolProfile"] ?: a["symbolProfile"]) as? JsonObject
             val amount = a.num("valueInBaseCurrency", "value")
                 ?: run {
@@ -182,15 +210,35 @@ class Repository(private val client: GhostfolioClient) {
                 }
                 ?: return@mapNotNull null
             if (amount <= 0.0) return@mapNotNull null
+            val accountObj = a["account"] as? JsonObject
+            val accountId = (a["accountId"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: accountObj?.str("id")
             DividendPayment(
                 epochDay = day,
                 symbol = profile?.str("symbol") ?: a.str("symbol") ?: "?",
                 name = profile?.str("name"),
                 dataSource = profile?.str("dataSource") ?: a.str("dataSource"),
-                account = (a["account"] as? JsonObject)?.str("name") ?: a.str("accountId")?.let { accountNames[it] },
+                account = accountObj?.str("name") ?: accountId?.let { accountNames[it] },
                 amount = amount,
+                accountId = accountId,
             )
         }.sortedByDescending { it.epochDay }
+        activityCache = System.currentTimeMillis() to list
+        return list
+    }
+
+    /** Dividends received per account id: last 12 months, this year, all time. */
+    suspend fun dividendsByAccount(): Map<String, AccountDividends> {
+        val today = LocalDate.now()
+        val y1 = today.minusYears(1).toEpochDay()
+        val ytd = today.withDayOfYear(1).toEpochDay()
+        return allDividendPayments().filter { it.accountId != null }.groupBy { it.accountId!! }.mapValues { (_, l) ->
+            AccountDividends(
+                last12 = l.filter { it.epochDay > y1 }.sumOf { it.amount },
+                thisYear = l.filter { it.epochDay >= ytd }.sumOf { it.amount },
+                allTime = l.sumOf { it.amount },
+            )
+        }
     }
 
     private fun rangeStart(range: DivRange): Long? {

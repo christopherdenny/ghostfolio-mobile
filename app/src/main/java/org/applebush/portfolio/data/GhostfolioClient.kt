@@ -111,6 +111,12 @@ class GhostfolioClient(private val cfg: Config) {
         parse(code, body, pathAndQuery.substringBefore('?'))
     }
 
+    /** Just the HTTP status of a GET (for health checks, where the body doesn't matter). */
+    suspend fun status(pathAndQuery: String): Int = withContext(Dispatchers.IO) {
+        if (jwt == null) login()
+        execute(builder(pathAndQuery).header("Authorization", "Bearer $jwt").get().build()).first
+    }
+
     companion object {
         private val JSON_TYPE = "application/json".toMediaType()
 

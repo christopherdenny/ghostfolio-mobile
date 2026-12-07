@@ -47,7 +47,33 @@ data class Snapshot(
     val dayPct: Double? = null,
     val holdings: List<Holding> = emptyList(),
     val fetchedAt: Long = 0L,
+    /** Price sources Ghostfolio reported as failing at fetch time (e.g. "YAHOO"). */
+    val downProviders: List<String> = emptyList(),
 ) {
+    /**
+     * Why today's prices may be old, or null if they look fine. Either Ghostfolio says a price source is
+     * failing, or the market has been open 45+ minutes and not one stock or ETF has moved, which in
+     * practice means prices stopped updating rather than a perfectly flat market.
+     */
+    val pricesDelayed: String? get() {
+        if (downProviders.isNotEmpty()) {
+            val names = downProviders.joinToString(" and ") { it.lowercase().replace('_', ' ').replaceFirstChar(Char::uppercase) }
+            return "Prices delayed: $names isn't answering Ghostfolio, so today's changes may be wrong."
+        }
+        val traded = holdings.filter { !it.isFund && !it.assetClass.equals("LIQUIDITY", ignoreCase = true) }
+        // Judged at fetch time, so a cached snapshot from before the open isn't flagged.
+        val into = Market.minutesIntoSession(
+            java.time.Instant.ofEpochMilli(fetchedAt).atZone(java.time.ZoneId.of("America/New_York"))
+        )
+        if (traded.size >= 3 && traded.none { it.moved } && (into ?: 0) >= 45) {
+            return "Prices look delayed: nothing has moved since the open."
+        }
+        return null
+    }
+
+    /** True if this holding's price source is the one failing. */
+    fun isDelayed(h: Holding): Boolean = h.dataSource?.uppercase()?.let { it in downProviders } == true
+
     /** Today's movers by dollar impact, gains and losses together (same order as the desk screen). */
     val movers: List<Holding> get() = holdings.filter { it.moved }.sortedByDescending { kotlin.math.abs(it.dayUsd!!) }
     val flat: Int get() = holdings.count { !it.moved }
@@ -61,7 +87,16 @@ data class RangePerformance(
     val netPerformance: Double?,
     val netPerformancePct: Double?,   // percent
     val currentValue: Double?,
-)
+    /** What's been put in (cost of current holdings). Basis for "simple gain on cost". */
+    val totalInvestment: Double? = null,
+) {
+    /** Gain ÷ amount invested, in percent. Distorted by withdrawals; see the Performance tab note. */
+    val simplePct: Double? get() {
+        val g = netPerformance ?: return null
+        val c = totalInvestment?.takeIf { it > 0 } ?: return null
+        return g / c * 100
+    }
+}
 
 data class Account(val id: String?, val name: String, val platform: String?, val value: Double)
 
@@ -85,7 +120,10 @@ data class DividendPayment(
     val dataSource: String?,
     val account: String?,
     val amount: Double,
+    val accountId: String? = null,
 )
+
+data class AccountDividends(val last12: Double, val thisYear: Double, val allTime: Double)
 
 /** Dividends received from one holding over the selected range. */
 data class DividendSource(

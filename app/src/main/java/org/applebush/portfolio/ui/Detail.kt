@@ -32,6 +32,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.applebush.portfolio.data.Account
+import org.applebush.portfolio.data.AccountDividends
+import org.applebush.portfolio.data.Range
+import org.applebush.portfolio.data.RangePerformance
 import org.applebush.portfolio.data.Holding
 import org.applebush.portfolio.data.HoldingExtra
 import org.applebush.portfolio.data.Repository
@@ -170,6 +173,8 @@ fun AccountHoldings(account: Account, onOpen: (Holding) -> Unit) {
     val ctx = LocalContext.current
     var list by remember(account.id) { mutableStateOf<List<Holding>?>(null) }
     var error by remember(account.id) { mutableStateOf<String?>(null) }
+    var perf by remember(account.id) { mutableStateOf<RangePerformance?>(null) }
+    var divs by remember(account.id) { mutableStateOf<AccountDividends?>(null) }
 
     LaunchedEffect(account.id) {
         val repo = Repository.get(ctx) ?: return@LaunchedEffect
@@ -179,6 +184,9 @@ fun AccountHoldings(account: Account, onOpen: (Holding) -> Unit) {
         } catch (e: Exception) {
             error = e.message ?: e.javaClass.simpleName
         }
+        // Extras: each is optional and fails quietly.
+        perf = runCatching { repo.performance(Range.MAX, id) }.getOrNull()
+        divs = runCatching { repo.dividendsByAccount()[id] }.getOrNull()
     }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -202,6 +210,21 @@ fun AccountHoldings(account: Account, onOpen: (Holding) -> Unit) {
             }
         }
         error?.let { item { ErrorCard(it) } }
+        val p = perf
+        val d = divs
+        if (p != null || d != null) {
+            item {
+                StatCard(
+                    listOfNotNull(
+                        p?.netPerformance?.let { "Gain since the start" to colored(Fmt.change(it), it) },
+                        p?.netPerformancePct?.let { "Time-weighted return" to colored(Fmt.pct(it), it) },
+                        p?.simplePct?.let { "Simple gain on cost" to colored(Fmt.pct(it), it) },
+                        d?.let { "Dividends, last 12 months" to plain(Fmt.money(it.last12, cents = it.last12 < 1000)) },
+                        d?.takeIf { it.allTime > it.last12 }?.let { "Dividends, all time" to plain(Fmt.money(it.allTime)) },
+                    )
+                )
+            }
+        }
         val l = list
         if (l == null) {
             if (error == null) item { Text("Loading…", color = Muted) }

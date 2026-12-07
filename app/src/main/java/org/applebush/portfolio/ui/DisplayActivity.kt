@@ -177,12 +177,13 @@ private fun DisplayScreen(onLongPress: () -> Unit, setDim: (Boolean) -> Unit) {
                 }
                 val note = when {
                     error != null -> "Last poll failed: $error"
+                    s.pricesDelayed != null -> s.pricesDelayed!!
                     s.flat > 0 && s.fundsWaiting == s.flat -> "${s.flat} fund(s) price at the close"
                     s.flat > 0 -> "${s.flat} unchanged today (${s.fundsWaiting} funds)"
                     else -> ""
                 }
                 if (note.isNotEmpty()) {
-                    Text(note, color = if (error != null) Warn else Muted, fontSize = (row * 0.7f).sp, maxLines = 1)
+                    Text(note, color = if (error != null || s.pricesDelayed != null) Warn else Muted, fontSize = (row * 0.7f).sp, maxLines = 1)
                 }
             }
         }

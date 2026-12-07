@@ -39,6 +39,10 @@ object Market {
         }
     }
 
+    /** Minutes since the 9:30 open on a regular session, else null. */
+    fun minutesIntoSession(at: ZonedDateTime = now()): Int? =
+        if (session(at) == Session.OPEN) at.hour * 60 + at.minute - (9 * 60 + 30) else null
+
     /** How often display mode polls Ghostfolio. A tablet can poll faster than the USB screen could. */
     fun displayPollSeconds(s: Session = session()): Long = when (s) {
         Session.OPEN -> 120
