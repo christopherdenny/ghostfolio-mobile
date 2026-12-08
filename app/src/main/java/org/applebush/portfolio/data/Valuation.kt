@@ -40,6 +40,8 @@ data class Valuation(
     val price: Double? = null,
     val targetPrice: Double? = null,     // analysts' mean target
     val analysts: String? = null,        // Yahoo's consensus key: strong_buy, buy, hold, underperform, sell
+    val high52: Double? = null,          // 52-week high (funds and ETFs too)
+    val low52: Double? = null,           // 52-week low
 ) {
     val verdict: Verdict get() = when {
         lynchPeg == null -> Verdict.UNRATED
@@ -154,7 +156,8 @@ object Yahoo {
      */
     suspend fun one(store: Store, symbol: String, maxAge: Long = MAX_AGE_MS): Valuation = withContext(Dispatchers.IO) {
         store.valuationCache().entries[symbol]
-            ?.takeIf { System.currentTimeMillis() - it.fetchedAt <= maxAge }
+            // Entries saved before 52-week figures were collected are refreshed once.
+            ?.takeIf { System.currentTimeMillis() - it.fetchedAt <= maxAge && it.high52 != null }
             ?.let { return@withContext it }
         val v = fetch(symbol)
         val latest = store.valuationCache()   // re-read: the tab may have saved others meanwhile
@@ -250,6 +253,8 @@ object Yahoo {
             targetPrice = fin.raw("targetMeanPrice"),
             analysts = (fin?.get("recommendationKey") as? JsonPrimitive)?.takeIf { it.isString }?.content
                 ?.takeIf { it != "none" },
+            high52 = summary.raw("fiftyTwoWeekHigh"),
+            low52 = summary.raw("fiftyTwoWeekLow"),
         )
     }
 }

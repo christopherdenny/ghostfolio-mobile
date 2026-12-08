@@ -312,3 +312,53 @@ private fun PegScale(peg: Double) {
         Text("3+", color = Muted, fontSize = 10.sp)
     }
 }
+
+// ---------------------------------------------------------------- 52-week range
+
+/** Where today's price sits between the 52-week low and high, for any holding Yahoo knows. */
+internal fun LazyListScope.rangeItems(h: Holding, v: Valuation?) {
+    if (v == null) return
+    val hi = v.high52 ?: return
+    val lo = v.low52 ?: return
+    if (hi <= lo) return
+    val price = h.marketPrice ?: v.price ?: return
+    val fromHigh = (price / hi - 1) * 100
+    val fromLow = (price / lo - 1) * 100
+    val position = ((price - lo) / (hi - lo)).coerceIn(0.0, 1.0)
+
+    item { SectionLabel("52-week range") }
+    item {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg).padding(14.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(18.dp)) {
+                val barTop = size.height * 0.35f
+                val barH = size.height * 0.3f
+                drawRect(Muted.copy(alpha = 0.3f), topLeft = Offset(0f, barTop), size = Size(size.width, barH))
+                val x = (position * size.width).toFloat()
+                drawRect(Good.copy(alpha = 0.6f), topLeft = Offset(0f, barTop), size = Size(x, barH))
+                drawCircle(TextMain, radius = size.height * 0.4f, center = Offset(x, barTop + barH / 2))
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                Text(Fmt.money(lo, cents = true), color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text(Fmt.money(hi, cents = true), color = Muted, fontSize = 12.sp)
+            }
+        }
+    }
+    item {
+        StatCard(
+            listOf(
+                "52-week high" to plain(Fmt.money(hi, cents = true)),
+                "Below the high" to colored(String.format(Locale.US, "%.1f%%", fromHigh), fromHigh.takeIf { it < -0.05 }),
+                "52-week low" to plain(Fmt.money(lo, cents = true)),
+                "Above the low" to colored(String.format(Locale.US, "+%.1f%%", fromLow), fromLow),
+                "Position in range" to plain(String.format(Locale.US, "%.0f%%", position * 100)),
+            )
+        )
+    }
+    item {
+        Text(
+            "From Yahoo Finance, checked ${CHECKED.format(java.util.Date(v.fetchedAt))}, against today's price of " +
+                "${Fmt.money(price, cents = true)}. 0% is at the low, 100% at the high.",
+            color = Muted, fontSize = 11.sp,
+        )
+    }
+}

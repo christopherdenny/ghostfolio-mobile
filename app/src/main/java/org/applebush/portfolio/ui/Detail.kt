@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.applebush.portfolio.data.Account
+import org.applebush.portfolio.data.AlphaVantage
 import org.applebush.portfolio.data.AccountDividends
 import org.applebush.portfolio.data.Range
 import org.applebush.portfolio.data.RangePerformance
@@ -61,11 +62,12 @@ fun HoldingDetail(h: Holding, inAccount: String?) {
         extraTried = true
     }
 
-    // Buy/Sell analysis: show the cached result straight away, then refresh it if it's over a day old.
+    // Yahoo summary (Buy/Sell analysis and 52-week range): cached result straight away, refreshed if
+    // over a day old. Funds and ETFs are looked up too, for their 52-week range.
     var valuation by remember(h.symbol) { mutableStateOf<Valuation?>(null) }
     var valuationError by remember(h.symbol) { mutableStateOf<String?>(null) }
     LaunchedEffect(h.symbol) {
-        if (!Yahoo.eligible(h)) return@LaunchedEffect
+        if (!AlphaVantage.eligible(h)) return@LaunchedEffect
         val store = Store(ctx)
         valuation = store.valuationCache().entries[h.symbol]
         try {
@@ -134,6 +136,7 @@ fun HoldingDetail(h: Holding, inAccount: String?) {
             )
         }
 
+        rangeItems(h, valuation)
         valuationItems(h, valuation, valuationError.takeIf { valuation == null })
 
         item { SectionLabel("Classification") }
